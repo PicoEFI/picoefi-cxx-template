@@ -221,7 +221,7 @@ override LDFLAGS += \
     -Wl,--gc-sections \
     -Wl,--build-id=none \
     -Wl,--hash-style=gnu \
-    -Wl,-T,picoefi/src/$(ARCH)/link_script.lds
+    -Wl,-T,picoefi/src/$(ARCH)/link_script_ctors.lds
 
 # Architecture specific internal flags, and the macro that compilers define
 # for the architecture, which the toolchain helper checks for, with those of
@@ -490,7 +490,7 @@ bin-$(ARCH)/$(OUTPUT).efi: bin-$(ARCH)/$(OUTPUT) GNUmakefile obj-$(ARCH)/OBJCOPY
 	$(OBJCOPY) -O binary $< $@
 
 # Link rules for the final executable.
-bin-$(ARCH)/$(OUTPUT): GNUmakefile obj-$(ARCH)/CXX obj-$(ARCH)/CXXFLAGS obj-$(ARCH)/LDFLAGS obj-$(ARCH)/OBJ picoefi/src/$(ARCH)/link_script.lds $(OBJ)
+bin-$(ARCH)/$(OUTPUT): GNUmakefile obj-$(ARCH)/CXX obj-$(ARCH)/CXXFLAGS obj-$(ARCH)/LDFLAGS obj-$(ARCH)/OBJ picoefi/src/$(ARCH)/link_script_ctors.lds $(OBJ)
 	mkdir -p "$(dir $@)"
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(OBJ) -o $@
 
