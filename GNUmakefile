@@ -326,11 +326,11 @@ ifeq ($(ARCH),ia32)
     # alignment each compiler gives rather than the flag. G++ has no
     # _Static_assert, so C++ is given static_assert instead.
     ifneq ($(BUILD_GOALS),)
-        override CC_MISALIGNS_64BIT := $(shell printf 'struct s { char c; long long x; };\n_Static_assert(sizeof(struct s) != 16, "");\n' | $(call TCH_COMPILE,CC,-c -o /dev/null,-) && echo 1)
+        override CC_MISALIGNS_64BIT := $(shell printf 'struct s { char c; long long x; };\n_Static_assert(sizeof(struct s) != 16, "");\n' | $(call TCH_COMPILE_SOURCE,CC,-c -o /dev/null,-) && echo 1)
         ifeq ($(CC_MISALIGNS_64BIT),1)
             $(error The C compiler does not align 64 bit types to 8 bytes)
         endif
-        override CXX_MISALIGNS_64BIT := $(shell printf 'struct s { char c; long long x; };\nstatic_assert(sizeof(struct s) != 16, "");\n' | $(call TCH_COMPILE,CXX,-c -o /dev/null,-) && echo 1)
+        override CXX_MISALIGNS_64BIT := $(shell printf 'struct s { char c; long long x; };\nstatic_assert(sizeof(struct s) != 16, "");\n' | $(call TCH_COMPILE_SOURCE,CXX,-c -o /dev/null,-) && echo 1)
         ifeq ($(CXX_MISALIGNS_64BIT),1)
             $(error The C++ compiler does not align 64 bit types to 8 bytes)
         endif
@@ -366,9 +366,9 @@ endif
 ifeq ($(ARCH),riscv64)
     # Clang called this code model "small" before the ISA's own name.
     override CFLAGS += \
-        $(or $(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-mcmodel=medlow,-mcode-model),$(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-mcmodel=small,-mcode-model))
+        $(or $(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-mcmodel=medlow),$(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-mcmodel=small))
     override CXXFLAGS += \
-        $(or $(call TCH_DRIVER_HAS_COMPILE_FLAG,CXX,-mcmodel=medlow,-mcode-model),$(call TCH_DRIVER_HAS_COMPILE_FLAG,CXX,-mcmodel=small,-mcode-model))
+        $(or $(call TCH_DRIVER_HAS_COMPILE_FLAG,CXX,-mcmodel=medlow),$(call TCH_DRIVER_HAS_COMPILE_FLAG,CXX,-mcmodel=small))
     # The UEFI RISC-V binding forbids relying on unaligned accesses.
     # Compilers without the flag never make them.
     override CFLAGS += $(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-mstrict-align)
@@ -413,9 +413,9 @@ ifeq ($(ARCH),loongarch64)
     endif
     # Clang called this code model "small" before the ISA's own name.
     override CFLAGS += \
-        $(or $(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-mcmodel=normal,-mcode-model),$(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-mcmodel=small,-mcode-model))
+        $(or $(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-mcmodel=normal),$(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-mcmodel=small))
     override CXXFLAGS += \
-        $(or $(call TCH_DRIVER_HAS_COMPILE_FLAG,CXX,-mcmodel=normal,-mcode-model),$(call TCH_DRIVER_HAS_COMPILE_FLAG,CXX,-mcmodel=small,-mcode-model))
+        $(or $(call TCH_DRIVER_HAS_COMPILE_FLAG,CXX,-mcmodel=normal),$(call TCH_DRIVER_HAS_COMPILE_FLAG,CXX,-mcmodel=small))
     # Some Clangs do not record the LoongArch ABI in LTO objects, so pass
     # it to LTO if the IR does not record it.
     override CC_LTO_HAS_ABI := $(if $(filter 11,$(TCH_CC_IS_CLANG)$(TCH_CC_LTO)),$(shell ! $(call TCH_COMPILE,CC,-S -emit-llvm -o -) | grep -q target-abi; echo $$?),1)
