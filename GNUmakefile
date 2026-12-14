@@ -129,7 +129,8 @@ CXXFLAGS := $(CFLAGS)
 CPPFLAGS :=
 
 ifneq ($(filter $(ARCH),ia32 x86_64),)
-    # User controllable nasm flags.
+    # User controllable nasm command and flags.
+    NASM := nasm
     NASMFLAGS := -g
 endif
 
@@ -246,6 +247,8 @@ ifeq ($(ARCH),ia32)
         -f elf32 \
         $(NASMFLAGS)
     override TCH_TARGET_MACRO := __i386__
+    # Have the toolchain helper check nasm too.
+    override TCH_TOOLS += NASM
     override TCH_TARGET_FLAGS := -m32
 endif
 ifeq ($(ARCH),x86_64)
@@ -262,6 +265,8 @@ ifeq ($(ARCH),x86_64)
         -f elf64 \
         $(NASMFLAGS)
     override TCH_TARGET_MACRO := __x86_64__
+    # Have the toolchain helper check nasm too.
+    override TCH_TOOLS += NASM
     override TCH_TARGET_FLAGS := -m64
 endif
 ifeq ($(ARCH),aarch64)
@@ -334,15 +339,12 @@ ifneq ($(BUILD_GOALS),)
         override CXXFLAGS += $(call TCH_DRIVER_HAS_COMPILE_FLAG,CXX,-fcf-protection=none)
         # Clang below 9 takes -malign-double and ignores it, which lays out
         # every firmware structure with a 64 bit member wrong, so check the
-        # alignment each compiler gives rather than the flag. G++ has no
-        # _Static_assert, so C++ is given static_assert instead.
-        override CC_MISALIGNS_64BIT := $(shell printf 'struct s { char c; long long x; };\n_Static_assert(sizeof(struct s) != 16, "");\n' | $(call TCH_COMPILE_SOURCE,CC,-c -o /dev/null,-) && echo 1)
-        ifeq ($(CC_MISALIGNS_64BIT),1)
-            $(error The C compiler does not align 64 bit types to 8 bytes)
+        # alignment each compiler gives rather than the flag.
+        ifneq ($(call TCH_DRIVER_COMPILES_SOURCE,CC,struct s { char c; long long x; }; typedef char t[sizeof(struct s) != 16 ? 1 : -1];),)
+            $(error The C compiler takes -malign-double, but does not align 64 bit types to 8 bytes)
         endif
-        override CXX_MISALIGNS_64BIT := $(shell printf 'struct s { char c; long long x; };\nstatic_assert(sizeof(struct s) != 16, "");\n' | $(call TCH_COMPILE_SOURCE,CXX,-c -o /dev/null,-) && echo 1)
-        ifeq ($(CXX_MISALIGNS_64BIT),1)
-            $(error The C++ compiler does not align 64 bit types to 8 bytes)
+        ifneq ($(call TCH_DRIVER_COMPILES_SOURCE,CXX,struct s { char c; long long x; }; typedef char t[sizeof(struct s) != 16 ? 1 : -1];),)
+            $(error The C++ compiler takes -malign-double, but does not align 64 bit types to 8 bytes)
         endif
     endif
     ifeq ($(ARCH),x86_64)
@@ -375,9 +377,9 @@ ifneq ($(BUILD_GOALS),)
     ifeq ($(ARCH),riscv64)
         # Clang called this code model "small" before the ISA's own name.
         override CFLAGS += \
-            $(or $(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-mcmodel=medlow),$(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-mcmodel=small))
+            $(call TCH_DRIVER_FIRST_ACCEPTED_COMPILE_FLAG,CC,-mcmodel=medlow -mcmodel=small)
         override CXXFLAGS += \
-            $(or $(call TCH_DRIVER_HAS_COMPILE_FLAG,CXX,-mcmodel=medlow),$(call TCH_DRIVER_HAS_COMPILE_FLAG,CXX,-mcmodel=small))
+            $(call TCH_DRIVER_FIRST_ACCEPTED_COMPILE_FLAG,CXX,-mcmodel=medlow -mcmodel=small)
         # The UEFI RISC-V binding forbids relying on unaligned accesses.
         # Compilers without the flag never make them.
         override CFLAGS += $(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-mstrict-align)
@@ -390,19 +392,12 @@ ifneq ($(BUILD_GOALS),)
     ifeq ($(ARCH),loongarch64)
         # Clang 16 takes the soft float flags but still records the double
         # float ABI, which no linker mixes with soft float objects, so read
-        # the ABI out of the ELF header each compiler writes. LTO is turned
-        # off for the check, as it would write bitcode with no such header.
-        ifeq ($(TCH_CC_IS_CLANG),1)
-            override CC_FLOAT_ABI := $(shell $(call TCH_COMPILE,CC,-fno-lto -c -o -) | od -A n -t x1 -j 48 -N 1 2>/dev/null)
-            ifneq ($(filter-out %1,$(CC_FLOAT_ABI)),)
-                $(error The C compiler does not record the soft float ABI)
-            endif
+        # the ABI out of the ELF header each compiler writes.
+        ifneq ($(filter-out %1,$(call TCH_DRIVER_ELF_FLAGS,CC)),)
+            $(error The C compiler takes -mabi=lp64s, but does not record the soft float ABI)
         endif
-        ifeq ($(TCH_CXX_IS_CLANG),1)
-            override CXX_FLOAT_ABI := $(shell $(call TCH_COMPILE,CXX,-fno-lto -c -o -) | od -A n -t x1 -j 48 -N 1 2>/dev/null)
-            ifneq ($(filter-out %1,$(CXX_FLOAT_ABI)),)
-                $(error The C++ compiler does not record the soft float ABI)
-            endif
+        ifneq ($(filter-out %1,$(call TCH_DRIVER_ELF_FLAGS,CXX)),)
+            $(error The C++ compiler takes -mabi=lp64s, but does not record the soft float ABI)
         endif
         # Do not go through the GOT for external symbols where compilers can
         # help it. Clang had its flag before the architecture existed.
@@ -422,18 +417,9 @@ ifneq ($(BUILD_GOALS),)
         endif
         # Clang called this code model "small" before the ISA's own name.
         override CFLAGS += \
-            $(or $(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-mcmodel=normal),$(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-mcmodel=small))
+            $(call TCH_DRIVER_FIRST_ACCEPTED_COMPILE_FLAG,CC,-mcmodel=normal -mcmodel=small)
         override CXXFLAGS += \
-            $(or $(call TCH_DRIVER_HAS_COMPILE_FLAG,CXX,-mcmodel=normal),$(call TCH_DRIVER_HAS_COMPILE_FLAG,CXX,-mcmodel=small))
-        # Some Clangs do not record the LoongArch ABI in LTO objects, so pass
-        # it to LTO if the IR does not record it.
-        override CC_LTO_HAS_ABI := $(if $(filter 11,$(TCH_CC_IS_CLANG)$(TCH_CC_LTO)),$(shell ! $(call TCH_COMPILE,CC,-S -emit-llvm -o -) | grep -q target-abi; echo $$?),1)
-        override CXX_LTO_HAS_ABI := $(if $(filter 11,$(TCH_CXX_IS_CLANG)$(TCH_CXX_LTO)),$(shell ! $(call TCH_COMPILE,CXX,-S -emit-llvm -o -) | grep -q target-abi; echo $$?),1)
-
-        ifneq ($(CC_LTO_HAS_ABI)$(CXX_LTO_HAS_ABI),11)
-            override LDFLAGS += \
-                -Wl,-plugin-opt=-target-abi=lp64s
-        endif
+            $(call TCH_DRIVER_FIRST_ACCEPTED_COMPILE_FLAG,CXX,-mcmodel=normal -mcmodel=small)
     endif
 
     # Tell the compiler as well if it takes the flag, as it otherwise passes
@@ -442,16 +428,9 @@ ifneq ($(BUILD_GOALS),)
         $(call TCH_DRIVER_HAS_LINK_FLAG,-pie)
 
     # Pack relative relocations where the linker can and objcopy takes them, as
-    # RELR tables take a fraction of the room. LLD before 15 only knows
-    # --pack-dyn-relocs.
-    override RELR_LDFLAGS := $(call TCH_LINKER_HAS_Z_FLAG,pack-relative-relocs)
-    ifeq ($(RELR_LDFLAGS),)
-        ifneq ($(call TCH_LINKER_HAS_FLAG,--pack-dyn-relocs),)
-            override RELR_LDFLAGS := -Wl,--pack-dyn-relocs=relr
-        endif
-    endif
+    # RELR tables take a fraction of the room.
     override LDFLAGS += \
-        $(call TCH_DRIVER_LINKS_WITH,$(RELR_LDFLAGS))
+        $(call TCH_PACK_RELATIVE_RELOCS)
 
     # Check that the linker links correctly, now that the flags are final,
     # and follows linker scripts, as the build links with its own.
@@ -488,7 +467,7 @@ all: bin-$(ARCH)/$(OUTPUT).efi
 # named after them, which the toolchain helper remakes when they change.
 override TCH_RECORDS := $(addprefix obj-$(ARCH)/,CC CXX OBJCOPY CFLAGS CXXFLAGS CPPFLAGS LDFLAGS OBJ)
 ifneq ($(filter $(ARCH),ia32 x86_64),)
-override TCH_RECORDS += obj-$(ARCH)/NASMFLAGS
+override TCH_RECORDS += obj-$(ARCH)/NASM obj-$(ARCH)/NASMFLAGS
 endif
 ifneq ($(BUILD_GOALS),)
     include gmake-toolchain-helper/records.mk
@@ -530,9 +509,9 @@ obj-$(ARCH)/%.S.o: %.S GNUmakefile obj-$(ARCH)/CC obj-$(ARCH)/CFLAGS obj-$(ARCH)
 
 ifneq ($(filter $(ARCH),ia32 x86_64),)
 # Compilation rules for *.asm (nasm) files.
-obj-$(ARCH)/%.asm.o: %.asm GNUmakefile obj-$(ARCH)/NASMFLAGS
+obj-$(ARCH)/%.asm.o: %.asm GNUmakefile obj-$(ARCH)/NASM obj-$(ARCH)/NASMFLAGS
 	mkdir -p "$(dir $@)"
-	nasm $(NASMFLAGS) -MD $(@:.o=.d) -MP $< -o $@
+	$(NASM) $(NASMFLAGS) -MD $(@:.o=.d) -MP $< -o $@
 endif
 
 # Rules to download the UEFI firmware per architecture for testing.
