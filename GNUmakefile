@@ -142,24 +142,13 @@ LDFLAGS :=
 override BUILD_GOALS := $(filter-out clean distclean uninstall,$(GOALS))
 
 # Ensure the dependencies have been obtained, and set up the toolchain
-# helper, which makes Clang target the architecture and link with LLD.
+# helper, naming the toolchain that it checks, and LLD for Clang to link with.
 ifneq ($(BUILD_GOALS),)
     ifeq ($(wildcard .deps-obtained),)
         $(error Please run the ./get-deps script first)
     endif
-    override TCH_DRIVERS := CC CXX
-    override TCH_ARCH := $(ARCH)
-    # Clang calls ia32 i686.
-    override TCH_CLANG_TARGET := $(subst ia32,i686,$(ARCH))-unknown-none-elf
-    override TCH_CLANG_LD := lld
-    override TCH_FORMAT := ELF
-    # The oldest versions that the build and its dependencies work with.
-    override TCH_MIN_GCC := 4.8
-    override TCH_MIN_CLANG := 6
-    override TCH_MIN_DRIVER_LD_LLD := 6
-    override TCH_TOOLS := OBJCOPY
-    override TCH_CROSS_HINT := use TOOLCHAIN=llvm or a cross compiler for $(ARCH) with TOOLCHAIN_PREFIX
     include gmake-toolchain-helper/init.mk
+    $(call TCH_TOOLCHAIN,CC,CFLAGS,,LDFLAGS,use TOOLCHAIN=llvm or a cross compiler for $(ARCH) with TOOLCHAIN_PREFIX,OBJCOPY,ELF,lld,CXX,CXXFLAGS)
 endif
 
 # Internal flags shared by both C and C++ compilers.
@@ -233,7 +222,13 @@ override LDFLAGS += \
 
 # Architecture specific internal flags, and the macro that compilers define
 # for the architecture, which the toolchain helper checks for, with those of
-# the flags that pick it.
+# the flags that pick it, the oldest LLD that links correctly, and the flags
+# that the toolchain helper is to build with where the linker otherwise links
+# wrongly or not at all.
+override ARCH_MACRO :=
+override ARCH_FLAGS :=
+override MIN_LLD :=
+override FAILED_LINK_RETRY_FLAGS :=
 ifeq ($(ARCH),ia32)
     override SHARED_FLAGS += \
         -m32 \
@@ -246,10 +241,8 @@ ifeq ($(ARCH),ia32)
     override NASMFLAGS := \
         -f elf32 \
         $(NASMFLAGS)
-    override TCH_TARGET_MACRO := __i386__
-    # Have the toolchain helper check nasm too.
-    override TCH_TOOLS += NASM
-    override TCH_TARGET_FLAGS := -m32
+    override ARCH_MACRO := __i386__
+    override ARCH_FLAGS := -m32
 endif
 ifeq ($(ARCH),x86_64)
     override SHARED_FLAGS += \
@@ -264,10 +257,8 @@ ifeq ($(ARCH),x86_64)
     override NASMFLAGS := \
         -f elf64 \
         $(NASMFLAGS)
-    override TCH_TARGET_MACRO := __x86_64__
-    # Have the toolchain helper check nasm too.
-    override TCH_TOOLS += NASM
-    override TCH_TARGET_FLAGS := -m64
+    override ARCH_MACRO := __x86_64__
+    override ARCH_FLAGS := -m64
 endif
 ifeq ($(ARCH),aarch64)
     # The UEFI AArch64 binding reserves x18.
@@ -279,29 +270,18 @@ ifeq ($(ARCH),aarch64)
         -ffixed-x18
     override LDFLAGS += \
         -Wl,-m,aarch64elf
-    override TCH_TARGET_MACRO := __aarch64__
+    override ARCH_MACRO := __aarch64__
 endif
 ifeq ($(ARCH),riscv64)
-    override TCH_TARGET_FLAGS := -mabi=lp64 -march=rv64imac
-    ifneq ($(BUILD_GOALS),)
-        # Compilers reject this ISA with control flow protection on.
-        override CFLAGS += $(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-fcf-protection=none)
-        override CXXFLAGS += $(call TCH_DRIVER_HAS_COMPILE_FLAG,CXX,-fcf-protection=none)
-        # Name Zicsr and Zifencei only if the compilers know them, as older
-        # ones have them in the base ISA. The whole compile is checked, as the
-        # flag is not always named when an instruction set is rejected. GNU as
-        # 2.38 and later do not have them there, unless told to follow the ISA
-        # spec that did, which older ones do not know of.
-        override CFLAGS += \
-            $(or $(call TCH_DRIVER_COMPILES_WITH,CC,-mabi=lp64 -march=rv64imac_zicsr_zifencei),$(TCH_TARGET_FLAGS) $(call TCH_DRIVER_COMPILES_WITH,CC,-Wa$(TCH_COMMA)-misa-spec=2.2))
-        override CXXFLAGS += \
-            $(or $(call TCH_DRIVER_COMPILES_WITH,CXX,-mabi=lp64 -march=rv64imac_zicsr_zifencei),$(TCH_TARGET_FLAGS) $(call TCH_DRIVER_COMPILES_WITH,CXX,-Wa$(TCH_COMMA)-misa-spec=2.2))
-    endif
     override LDFLAGS += \
         -Wl,-m,elf64lriscv
-    override TCH_TARGET_MACRO := __riscv_xlen=64
+    override ARCH_MACRO := __riscv_xlen 64
+    override ARCH_FLAGS := -mabi=lp64 -march=rv64imac
     # LLD 9 misaligns code that is left to linker relaxation to align.
-    override TCH_MIN_DRIVER_LD_LLD := 10
+    override MIN_LLD := 10
+    # Some linkers misalign or do not link code that is left to linker
+    # relaxation to align, so build without relaxation where they do.
+    override FAILED_LINK_RETRY_FLAGS := -Wa,-mno-relax -mno-relax
 endif
 ifeq ($(ARCH),loongarch64)
     # -msoft-float, unlike -mfpu=none, also overrides a -mdouble-float or
@@ -312,7 +292,10 @@ ifeq ($(ARCH),loongarch64)
         -msoft-float
     override LDFLAGS += \
         -Wl,-m,elf64loongarch
-    override TCH_TARGET_MACRO := __loongarch_grlen=64
+    override ARCH_MACRO := __loongarch_grlen 64
+    # Some linkers misalign or do not link code that is left to linker
+    # relaxation to align, so build without relaxation where they do.
+    override FAILED_LINK_RETRY_FLAGS := -Wa,-mno-relax -mno-relax
 endif
 
 # Add the shared flags to the C and C++ flags, now that they are complete.
@@ -324,9 +307,15 @@ override CXXFLAGS += \
 # Check the toolchain, and add the flags that depend on it, for the goals that
 # build something.
 ifneq ($(BUILD_GOALS),)
-    # Check the toolchain with the internal flags, which also makes Clang link
-    # with LLD unless LDFLAGS picks another linker.
-    include gmake-toolchain-helper/check.mk
+    # Check the toolchain with the internal flags, which also makes Clang
+    # target the architecture, which it calls i686 for ia32, and link with LLD
+    # unless LDFLAGS picks another linker.
+    $(call TCH_FLAGS,the application,$(ARCH),$(subst ia32,i686,$(ARCH))-unknown-none-elf,$(ARCH_MACRO),$(ARCH_FLAGS))
+    $(call TCH_LINKER,$(MIN_LLD))
+    ifneq ($(filter $(ARCH),ia32 x86_64),)
+        # Have the toolchain helper check nasm too.
+        $(call TCH_TOOL,NASM,the application,)
+    endif
 
     # Flags that depend on the toolchain, for each compiler, as the two can be
     # different toolchains.
@@ -340,22 +329,18 @@ ifneq ($(BUILD_GOALS),)
         # Clang below 9 takes -malign-double and ignores it, which lays out
         # every firmware structure with a 64 bit member wrong, so check the
         # alignment each compiler gives rather than the flag.
-        ifneq ($(call TCH_DRIVER_COMPILES_SOURCE,CC,struct s { char c; long long x; }; typedef char t[sizeof(struct s) != 16 ? 1 : -1];),)
-            $(error The C compiler takes -malign-double, but does not align 64 bit types to 8 bytes)
-        endif
-        ifneq ($(call TCH_DRIVER_COMPILES_SOURCE,CXX,struct s { char c; long long x; }; typedef char t[sizeof(struct s) != 16 ? 1 : -1];),)
-            $(error The C++ compiler takes -malign-double, but does not align 64 bit types to 8 bytes)
-        endif
+        $(call TCH_DRIVER_COMPILES_SOURCE,CC,struct s { char c; long long x; }; typedef char t[sizeof(struct s) == 16 ? 1 : -1];,The C compiler takes -malign-double$(TCH_COMMA) but does not align 64 bit types to 8 bytes)
+        $(call TCH_DRIVER_COMPILES_SOURCE,CXX,struct s { char c; long long x; }; typedef char t[sizeof(struct s) == 16 ? 1 : -1];,The C++ compiler takes -malign-double$(TCH_COMMA) but does not align 64 bit types to 8 bytes)
     endif
     ifeq ($(ARCH),x86_64)
         override CFLAGS += $(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-fcf-protection=none)
         override CXXFLAGS += $(call TCH_DRIVER_HAS_COMPILE_FLAG,CXX,-fcf-protection=none)
         # Older GCCs need this for ms_abi calls. Clang has no such flag.
-        ifneq ($(TCH_CC_IS_CLANG),1)
+        ifneq ($(TCH_CC_IS_CLANG),yes)
             override CFLAGS += \
                 -maccumulate-outgoing-args
         endif
-        ifneq ($(TCH_CXX_IS_CLANG),1)
+        ifneq ($(TCH_CXX_IS_CLANG),yes)
             override CXXFLAGS += \
                 -maccumulate-outgoing-args
         endif
@@ -364,10 +349,10 @@ ifneq ($(BUILD_GOALS),)
         override CFLAGS += $(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-mbranch-protection=none)
         override CXXFLAGS += $(call TCH_DRIVER_HAS_COMPILE_FLAG,CXX,-mbranch-protection=none)
         # Clang does not take this ABI name.
-        ifneq ($(TCH_CC_IS_CLANG),1)
+        ifneq ($(TCH_CC_IS_CLANG),yes)
             override CFLAGS += $(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-mabi=lp64)
         endif
-        ifneq ($(TCH_CXX_IS_CLANG),1)
+        ifneq ($(TCH_CXX_IS_CLANG),yes)
             override CXXFLAGS += $(call TCH_DRIVER_HAS_COMPILE_FLAG,CXX,-mabi=lp64)
         endif
         # Only the linker can work around Cortex-A53 erratum 843419.
@@ -375,6 +360,18 @@ ifneq ($(BUILD_GOALS),)
             -Wl,--fix-cortex-a53-843419
     endif
     ifeq ($(ARCH),riscv64)
+        # Compilers reject this ISA with control flow protection on.
+        override CFLAGS += $(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-fcf-protection=none)
+        override CXXFLAGS += $(call TCH_DRIVER_HAS_COMPILE_FLAG,CXX,-fcf-protection=none)
+        # Name Zicsr and Zifencei only if the compilers know them, as older
+        # ones have them in the base ISA. The whole compile is checked, as the
+        # flag is not always named when an instruction set is rejected. GNU as
+        # 2.38 and later do not have them there, unless told to follow the ISA
+        # spec that did, which older ones do not know of.
+        override CFLAGS += \
+            $(or $(call TCH_DRIVER_COMPILES_WITH,CC,-mabi=lp64 -march=rv64imac_zicsr_zifencei),$(ARCH_FLAGS) $(call TCH_DRIVER_COMPILES_WITH,CC,-Wa$(TCH_COMMA)-misa-spec=2.2))
+        override CXXFLAGS += \
+            $(or $(call TCH_DRIVER_COMPILES_WITH,CXX,-mabi=lp64 -march=rv64imac_zicsr_zifencei),$(ARCH_FLAGS) $(call TCH_DRIVER_COMPILES_WITH,CXX,-Wa$(TCH_COMMA)-misa-spec=2.2))
         # Clang called this code model "small" before the ISA's own name.
         override CFLAGS += \
             $(call TCH_DRIVER_FIRST_ACCEPTED_COMPILE_FLAG,CC,-mcmodel=medlow -mcmodel=small)
@@ -393,22 +390,18 @@ ifneq ($(BUILD_GOALS),)
         # Clang 16 takes the soft float flags but still records the double
         # float ABI, which no linker mixes with soft float objects, so read
         # the ABI out of the ELF header each compiler writes.
-        ifneq ($(filter-out %1,$(call TCH_DRIVER_ELF_FLAGS,CC)),)
-            $(error The C compiler takes -mabi=lp64s, but does not record the soft float ABI)
-        endif
-        ifneq ($(filter-out %1,$(call TCH_DRIVER_ELF_FLAGS,CXX)),)
-            $(error The C++ compiler takes -mabi=lp64s, but does not record the soft float ABI)
-        endif
+        $(call TCH_DRIVER_ELF_FLAGS,CC,*1,The C compiler takes -mabi=lp64s$(TCH_COMMA) but does not record the soft float ABI)
+        $(call TCH_DRIVER_ELF_FLAGS,CXX,*1,The C++ compiler takes -mabi=lp64s$(TCH_COMMA) but does not record the soft float ABI)
         # Do not go through the GOT for external symbols where compilers can
         # help it. Clang had its flag before the architecture existed.
-        ifeq ($(TCH_CC_IS_CLANG),1)
+        ifeq ($(TCH_CC_IS_CLANG),yes)
             override CFLAGS += \
                 -fdirect-access-external-data
         else
             override CFLAGS += \
                 $(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-mdirect-extern-access)
         endif
-        ifeq ($(TCH_CXX_IS_CLANG),1)
+        ifeq ($(TCH_CXX_IS_CLANG),yes)
             override CXXFLAGS += \
                 -fdirect-access-external-data
         else
@@ -434,8 +427,7 @@ ifneq ($(BUILD_GOALS),)
 
     # Check that the linker links correctly, now that the flags are final,
     # and follows linker scripts, as the build links with its own.
-    override TCH_LINKER_SCRIPT := 1
-    include gmake-toolchain-helper/link.mk
+    $(call TCH_TEST_LINK,script,$(FAILED_LINK_RETRY_FLAGS))
 endif
 
 # Use "find" to glob all *.c, *.cpp, *.S, and *.asm files in the tree
