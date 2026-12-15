@@ -335,15 +335,6 @@ ifneq ($(BUILD_GOALS),)
     ifeq ($(ARCH),x86_64)
         override CFLAGS += $(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-fcf-protection=none)
         override CXXFLAGS += $(call TCH_DRIVER_HAS_COMPILE_FLAG,CXX,-fcf-protection=none)
-        # Older GCCs need this for ms_abi calls. Clang has no such flag.
-        ifneq ($(TCH_CC_IS_CLANG),yes)
-            override CFLAGS += \
-                -maccumulate-outgoing-args
-        endif
-        ifneq ($(TCH_CXX_IS_CLANG),yes)
-            override CXXFLAGS += \
-                -maccumulate-outgoing-args
-        endif
     endif
     ifeq ($(ARCH),aarch64)
         override CFLAGS += $(call TCH_DRIVER_HAS_COMPILE_FLAG,CC,-mbranch-protection=none)
